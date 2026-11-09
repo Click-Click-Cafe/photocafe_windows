@@ -26,7 +26,7 @@ fvm dart run custom_lint                         # riverpod_lint checks
 
 ## Local path dependency
 
-`pubspec.yaml` declares `canon_edsdk` as `path: ../canon_edsdk`. The sibling repo must be checked out next to this one (i.e. `D:\clickclick\canon_edsdk`), and Canon's `EDSDK_64/` DLLs (`EDSDK.dll`, `EdsImage.dll`) must be present where the plugin expects them for the Windows build to link and run. See `docs/CANON_SDK_IMPLEMENTATION.md` for the full integration contract.
+`pubspec.yaml` declares `canon_edsdk` as `path: ../canon_edsdk`. The sibling repo must be checked out next to this one at `../canon_edsdk`, and Canon's `EDSDK_64/` DLLs (`EDSDK.dll`, `EdsImage.dll`) must be present where the plugin expects them for the Windows build to link and run. See `docs/CANON_SDK_IMPLEMENTATION.md` for the full integration contract.
 
 ## Architecture
 
