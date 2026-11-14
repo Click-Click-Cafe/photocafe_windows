@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:photocafe_windows/core/identifiers/session_id.dart';
 import 'package:photocafe_windows/features/frame_catalog/domain/frame_catalog_models.dart';
 import 'package:photocafe_windows/features/sales/domain/sales_models.dart';
@@ -92,6 +95,14 @@ class _Backend {
 // Flutter's test binding replaces HttpClient with an always-400 fake. Only this
 // loopback fixture uses a real client; no external endpoint is configured.
 class _LoopbackHttpOverrides extends HttpOverrides {}
+
+class _TestPaths extends PathProviderPlatform {
+  _TestPaths(this.path);
+  final String path;
+
+  @override
+  Future<String> getApplicationSupportPath() async => path;
+}
 
 SalesConfig _config() => SalesConfig.fromEnvironment({
   'PHOTOCAFE_BACKOFFICE_URL': 'http://127.0.0.1:4567',
@@ -705,6 +716,65 @@ void main() {
       expect(bodies[1], bodies[0]);
       expect(authorization, everyElement('Bearer fixture-only-key'));
     }, _LoopbackHttpOverrides()),
+  );
+
+  test(
+    'sales provider loads bundled settings and rejects an insecure origin',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final previousPaths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _TestPaths(directory.path);
+      final authorization = <String?>[];
+      final paths = <String>[];
+      server.listen((request) async {
+        paths.add(request.uri.path);
+        authorization.add(
+          request.headers.value(HttpHeaders.authorizationHeader),
+        );
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode(_catalog(_versionOne)));
+        await request.response.close();
+      });
+      try {
+        dotenv.testLoad(
+          fileInput:
+              'PHOTOCAFE_BACKOFFICE_URL=http://127.0.0.1:${server.port}\n'
+              'PHOTOCAFE_KIOSK_API_KEY=fixture-only-key',
+        );
+        final container = ProviderContainer();
+        final service = container.read(salesServiceProvider);
+        await service.synchronize();
+        expect(service.diagnostics.connection, SalesConnection.ready);
+        expect(service.catalog?.products, isNotEmpty);
+        expect(paths, everyElement('/api/kiosk/catalog'));
+        expect(authorization, isNotEmpty);
+        expect(authorization, everyElement('Bearer fixture-only-key'));
+        container.dispose();
+
+        dotenv.testLoad(
+          fileInput:
+              'PHOTOCAFE_BACKOFFICE_URL=http://example.com\n'
+              'PHOTOCAFE_KIOSK_API_KEY=fixture-only-key',
+        );
+        final invalidContainer = ProviderContainer();
+        final invalidService = invalidContainer.read(salesServiceProvider);
+        await invalidService.synchronize();
+        expect(
+          invalidService.diagnostics.connection,
+          SalesConnection.invalidConfiguration,
+        );
+        invalidContainer.dispose();
+      } finally {
+        dotenv.clean();
+        PathProviderPlatform.instance = previousPaths;
+        await server.close(force: true);
+      }
+    }, _LoopbackHttpOverrides()),
+    skip:
+        Platform.environment.containsKey('PHOTOCAFE_BACKOFFICE_URL') ||
+            Platform.environment.containsKey('PHOTOCAFE_KIOSK_API_KEY')
+        ? 'Run without sales process overrides to test the bundled settings.'
+        : false,
   );
 
   test(

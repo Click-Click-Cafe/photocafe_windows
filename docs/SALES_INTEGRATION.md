@@ -12,19 +12,35 @@ public URL reachability, or physical print completion.
 
 ## Station configuration
 
-Provision the process environment securely before starting the kiosk:
+Add these settings to the ignored `.env` file before building the kiosk:
+
+```dotenv
+PHOTOCAFE_BACKOFFICE_URL=https://backoffice.example.com
+PHOTOCAFE_KIOSK_API_KEY=<SCOPED_KIOSK_KEY>
+```
+
+Replace both placeholders with the backoffice origin and the separately
+provisioned kiosk key.
 
 - `PHOTOCAFE_BACKOFFICE_URL`: an HTTPS backoffice origin. HTTP is accepted only
   for `localhost`, `127.0.0.1`, or `::1` in development. Credentials, paths,
   queries, and fragments are rejected.
-- `PHOTOCAFE_KIOSK_API_KEY`: a separately provisioned, scoped kiosk bearer key.
-  Use the same kiosk identity when rotating the key; restart the process after
-  changing its environment.
+- `PHOTOCAFE_KIOSK_API_KEY`: a separately provisioned kiosk bearer key scoped to
+  catalog reads and sales ingestion. Use the same kiosk identity when rotating
+  the key.
 
-Use protected station or service-manager configuration with restricted access.
-Do not put a key in source, logs, the bundled Flutter `.env` asset, or Dart
-compile-time defines. The dedicated sales HTTP client does not log request
-headers or bodies, and rejects redirects. It accesses only
+Flutter bundles `.env` into the app, so anyone with access to the installed
+application can extract the key. Restrict distribution and access to the kiosk,
+and revoke and rotate a key if it is exposed. Keep a protected backup of the
+provisioned key: the backoffice stores only its hash and cannot recover it.
+Keep `.env` and real keys out of Git, documentation, and logs; never put
+database credentials, Supabase secrets, or administrator credentials in the
+kiosk. Rebuild and reinstall the app after changing bundled settings.
+
+The launch process environment can optionally override either setting; an empty
+override also takes precedence. Restart the app after changing an override. The
+dedicated sales HTTP client does not log request headers or bodies, and rejects
+redirects. It accesses only
 `GET /api/kiosk/catalog` and `POST /api/ingest/sales`.
 
 ## Offline operation and diagnostics

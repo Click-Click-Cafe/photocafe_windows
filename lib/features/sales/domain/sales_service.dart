@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -66,7 +67,7 @@ class SalesDiagnostics {
   final List<SalesRecordIssue> issues;
 }
 
-/// Read a station-provisioned environment without exposing its values.
+/// Validate sales configuration without exposing its values.
 class SalesConfig {
   const SalesConfig._(this._baseUri, this._apiKey, this.connection);
   final Uri? _baseUri;
@@ -113,7 +114,10 @@ final salesServiceProvider = ChangeNotifierProvider<SalesService>((ref) {
     directory: () async => Directory(
       p.join((await getApplicationSupportDirectory()).path, 'photocafe_sales'),
     ),
-    config: SalesConfig.fromEnvironment(Platform.environment),
+    config: SalesConfig.fromEnvironment({
+      ...dotenv.env,
+      ...Platform.environment,
+    }),
   );
   unawaited(service.start());
   return service;
