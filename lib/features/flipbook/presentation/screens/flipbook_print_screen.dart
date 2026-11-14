@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:photocafe_windows/features/print/domain/data/providers/printer_notifier.dart';
 import 'package:photocafe_windows/features/videos/domain/data/providers/video_notifier.dart';
+import 'package:photocafe_windows/features/frame_catalog/domain/frame_catalog_models.dart';
+import 'package:photocafe_windows/features/frame_catalog/domain/frame_catalog_runtime.dart';
+import 'package:photocafe_windows/features/sales/domain/sales_service.dart';
 
 class FlipbookPrintScreen extends ConsumerStatefulWidget {
   final Uint8List? pdfBytes;
@@ -32,6 +35,7 @@ class _FlipbookPrintScreenState extends ConsumerState<FlipbookPrintScreen> {
   }
 
   Future<void> _printDocument() async {
+    if (_isPrinting) return;
     if (_actualPdfBytes == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('No PDF available to print')),
@@ -39,6 +43,9 @@ class _FlipbookPrintScreenState extends ConsumerState<FlipbookPrintScreen> {
       return;
     }
 
+    final runtime = FrameCatalogRuntime.instance;
+    final salesSessionId = runtime.sessionId;
+    final salesMode = runtime.sessionMode;
     setState(() {
       _isPrinting = true;
     });
@@ -47,13 +54,30 @@ class _FlipbookPrintScreenState extends ConsumerState<FlipbookPrintScreen> {
       final printerNotifier = ref.read(printerProvider.notifier);
       // Flipbooks should always be cut
       await printerNotifier.printPdfBytesForVideo(_actualPdfBytes!);
-
+      if (salesSessionId != null &&
+          salesMode == KioskMode.flipbook &&
+          runtime.sessionId == salesSessionId) {
+        try {
+          await ref
+              .read(salesServiceProvider)
+              .recordSuccess(
+                sessionId: salesSessionId,
+                mode: salesMode!,
+                quantity: 1,
+              )
+              .timeout(const Duration(seconds: 1));
+        } catch (_) {
+          // Printer feedback must not depend on sales storage or delivery.
+        }
+      }
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Document sent to printer successfully!')),
       );
 
       _showPrintCompletionDialog();
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('Print failed: $e')));

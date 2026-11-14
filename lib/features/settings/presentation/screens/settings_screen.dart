@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import 'package:photocafe_windows/features/classic/presentation/constants/frame_constants.dart';
 import 'package:photocafe_windows/features/flipbook/presentation/constants/frame_constants.dart';
 import 'package:photocafe_windows/features/frame_catalog/presentation/screens/frame_catalog_screen.dart';
+import 'package:photocafe_windows/features/sales/presentation/widgets/sales_sync_panel.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -845,6 +846,8 @@ printing functionality is working.
               child: printerState.when(
                 data: (state) => ListView(
                   children: [
+                    const SalesSyncPanel(),
+                    const SizedBox(height: 48),
                     // Flipbook PDF Archives Section
                     _buildFlipbookArchivesSection(context),
                     const SizedBox(height: 48),

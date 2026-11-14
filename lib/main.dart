@@ -7,6 +7,7 @@ import 'package:photocafe_windows/features/frame_catalog/domain/frame_catalog_pr
 import 'package:photocafe_windows/features/photos/domain/data/providers/photo_notifier.dart';
 import 'package:photocafe_windows/features/print/domain/data/providers/printer_notifier.dart';
 import 'package:photocafe_windows/features/videos/domain/data/providers/video_notifier.dart';
+import 'package:photocafe_windows/features/sales/domain/sales_service.dart';
 import 'package:photocafe_windows/services/canon_camera_service.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:window_manager/window_manager.dart';
@@ -185,6 +186,7 @@ class App extends ConsumerWidget {
 
   Future<void> _initializeProviders(WidgetRef ref) async {
     await ref.read(frameCatalogProvider.future);
+    ref.read(salesServiceProvider);
     print('Initializing providers...');
 
     try {

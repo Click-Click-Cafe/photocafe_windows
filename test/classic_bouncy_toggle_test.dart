@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -21,6 +22,7 @@ import 'package:photocafe_windows/features/photos/domain/data/providers/photo_no
 import 'package:photocafe_windows/features/photos/domain/services/soft_copies_service.dart';
 import 'package:photocafe_windows/features/print/domain/data/models/printer_state.dart';
 import 'package:photocafe_windows/features/print/domain/data/providers/printer_notifier.dart';
+import 'package:photocafe_windows/features/sales/domain/sales_service.dart';
 import 'package:photocafe_windows/models/canon_connection_state.dart';
 import 'package:photocafe_windows/services/bouncy_media_service.dart';
 import 'package:photocafe_windows/services/bouncy_session.dart';
@@ -44,6 +46,10 @@ void main() {
   late List<String> uploadedNames;
   late List<MapEntry<String, String>> uploadedFields;
   late List<List<int>> uploadedBytes;
+  late SalesService sales;
+  var uploadStatus = 200;
+  var missingQr = false;
+  Completer<void>? uploadGate;
   final runtime = FrameCatalogRuntime.instance;
 
   setUpAll(() async {
@@ -110,6 +116,15 @@ void main() {
     uploadedNames = [];
     uploadedFields = [];
     uploadedBytes = [];
+    uploadStatus = 200;
+    missingQr = false;
+    uploadGate = null;
+    sales = SalesService(
+      directory: () async => Directory('${directory.path}/sales'),
+      config: SalesConfig.fromEnvironment({}),
+      automatic: false,
+    );
+    await sales.start();
     dotenv.testLoad(fileInput: 'WEB_URL=https://fixture.invalid');
     final dio = Dio(BaseOptions(baseUrl: 'https://fixture.invalid'));
     dio.interceptors.add(
@@ -127,10 +142,11 @@ void main() {
               ),
             );
           }
+          if (uploadGate != null) await uploadGate!.future;
           handler.resolve(
             Response<Object?>(
               requestOptions: options,
-              statusCode: 200,
+              statusCode: uploadStatus,
               data: {
                 'archiveId': 'still-archive',
                 'files': [
@@ -151,12 +167,14 @@ void main() {
           (ref) => throw StateError('OFF unexpectedly requested motion work'),
         ),
         softCopiesServiceProvider.overrideWith(
-          (ref) => SoftCopiesService(dio: dio),
+          (ref) => _SoftCopies(dio, () => missingQr),
         ),
+        salesServiceProvider.overrideWith((ref) => sales),
       ],
     );
     await container.read(photoProvider.future);
     await container.read(printerProvider.future);
+    container.read(salesServiceProvider);
     container.read(bouncySessionProvider).setMotionEnabled(false);
   });
 
@@ -364,6 +382,186 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets(
+    'first QR-ready upload freezes selected sheets once per session',
+    (tester) async {
+      final pdf = await tester.runAsync(captureStills);
+      await mount(
+        tester,
+        Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 420,
+              child: PrintActionPanel(
+                isPrinting: false,
+                splitStrips: true,
+                onSplitStripsChanged: (_) {},
+                onPrint: (_) {},
+                pdfBytes: pdf!,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byTooltip('More copies'));
+      await tester.pump();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Get Soft Copies'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await drainUi(tester);
+      expect(find.byType(SoftCopiesReadyDialog), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More copies'));
+      await tester.pump();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Get Soft Copies'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await drainUi(tester);
+      final files = await tester.runAsync(
+        () => Directory(
+          '${directory.path}/sales/outbox',
+        ).list().where((e) => e.path.endsWith('.json')).toList(),
+      );
+      expect(files, hasLength(1));
+      final contents = await tester.runAsync(
+        () => File(files!.single.path).readAsString(),
+      );
+      final event = jsonDecode(contents!) as Map;
+      expect(event['sessionId'], runtime.sessionId);
+      expect(event['productCode'], 'photostrip');
+      expect(event['quantity'], 2);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Keychain soft copies record selected sheets without printing', (
+    tester,
+  ) async {
+    runtime.endSession();
+    runtime.beginSession(KioskMode.keychain);
+    await tester.runAsync(captureStills);
+    await mount(
+      tester,
+      Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 420,
+            child: PrintActionPanel(
+              isPrinting: false,
+              splitStrips: false,
+              onSplitStripsChanged: (_) {},
+              onPrint: (_) => fail('Uploading must not require printing'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('More copies'));
+    await tester.tap(find.byTooltip('More copies'));
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Get Soft Copies'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await drainUi(tester);
+    expect(find.byType(SoftCopiesReadyDialog), findsOneWidget);
+    final text = await tester.runAsync(
+      () => File(
+        '${directory.path}/sales/outbox/${runtime.sessionId}.json',
+      ).readAsString(),
+    );
+    final event = jsonDecode(text!) as Map;
+    expect(event['productCode'], 'keychain');
+    expect(event['quantity'], 3);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('failed or stale soft-copy uploads do not create sales', (
+    tester,
+  ) async {
+    final pdf = await tester.runAsync(captureStills);
+    await mount(
+      tester,
+      Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 420,
+            child: PrintActionPanel(
+              isPrinting: false,
+              splitStrips: true,
+              onSplitStripsChanged: (_) {},
+              onPrint: (_) {},
+              pdfBytes: pdf!,
+            ),
+          ),
+        ),
+      ),
+    );
+    uploadStatus = 500;
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Get Soft Copies'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await drainUi(tester);
+    expect(sales.diagnostics.pendingCount, 0);
+    uploadStatus = 200;
+    missingQr = true;
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Get Soft Copies'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await drainUi(tester);
+    expect(find.byType(SoftCopiesReadyDialog), findsNothing);
+    expect(sales.diagnostics.pendingCount, 0);
+    missingQr = false;
+    uploadGate = Completer<void>();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Get Soft Copies'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    final oldId = runtime.sessionId;
+    runtime.endSession();
+    runtime.beginSession(KioskMode.classicPortrait);
+    expect(runtime.sessionId, isNot(oldId));
+    uploadGate!.complete();
+    await drainUi(tester);
+    expect(find.byType(SoftCopiesReadyDialog), findsNothing);
+    expect(sales.diagnostics.pendingCount, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+
+class _SoftCopies extends SoftCopiesService {
+  _SoftCopies(Dio dio, this.omitUrl) : super(dio: dio);
+  final bool Function() omitUrl;
+
+  @override
+  Future<SoftCopiesUploadResult> uploadMediaFiles({
+    required List<File> mediaFiles,
+    Uint8List? pdfBytes,
+    CancelToken? cancelToken,
+    List<File> additionalMediaFiles = const [],
+    List<String> additionalFileNames = const [],
+    bool allowSocialMediaPosting = false,
+    required Function(double) onProgress,
+  }) async {
+    final result = await super.uploadMediaFiles(
+      mediaFiles: mediaFiles,
+      pdfBytes: pdfBytes,
+      cancelToken: cancelToken,
+      additionalMediaFiles: additionalMediaFiles,
+      additionalFileNames: additionalFileNames,
+      allowSocialMediaPosting: allowSocialMediaPosting,
+      onProgress: onProgress,
+    );
+    return result.success && omitUrl()
+        ? SoftCopiesUploadResult(success: true)
+        : result;
+  }
 }
 
 class _Photos extends PhotoNotifier {

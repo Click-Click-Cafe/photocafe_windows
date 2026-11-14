@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:photocafe_windows/core/identifiers/session_id.dart';
 import 'package:photocafe_windows/features/classic/presentation/constants/frame_constants.dart';
 import 'package:photocafe_windows/features/flipbook/presentation/constants/frame_constants.dart';
 import 'frame_artwork_loader.dart';
@@ -93,6 +94,8 @@ class FrameCatalogRuntime extends ChangeNotifier {
   FrameCatalog? catalog;
   FrameCatalog? sessionCatalog;
   KioskMode? sessionMode;
+  String? _sessionId;
+  String? get sessionId => _sessionId;
   bool _sessionMirrorPhotos = false;
   bool get sessionMirrorPhotos => _sessionMirrorPhotos;
 
@@ -148,6 +151,7 @@ class FrameCatalogRuntime extends ChangeNotifier {
   void _acceptSession(FrameCatalog latest, KioskMode mode) {
     sessionCatalog = latest;
     sessionMode = mode;
+    _sessionId = newSessionId();
     _sessionMirrorPhotos =
         mode != KioskMode.flipbook && latest.mirrorPhotosByDefault;
     compositionRevision++;
@@ -169,6 +173,7 @@ class FrameCatalogRuntime extends ChangeNotifier {
   void endSession() {
     sessionCatalog = null;
     sessionMode = null;
+    _sessionId = null;
     _sessionMirrorPhotos = false;
     compositionRevision++;
     FrameConstants.sessionFrames = null;

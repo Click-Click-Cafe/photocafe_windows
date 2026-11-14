@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:photocafe_windows/features/photos/domain/data/providers/photo_notifier.dart';
 import 'package:photocafe_windows/features/photos/domain/services/soft_copies_service.dart';
+import 'package:photocafe_windows/features/sales/domain/sales_service.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class PrintActionPanel extends ConsumerStatefulWidget {
@@ -222,6 +223,8 @@ By clicking "I Agree", I confirm that I am of legal age to provide this consent 
     final generation = session.generation;
     final runtime = FrameCatalogRuntime.instance;
     final revision = runtime.compositionRevision;
+    final salesSessionId = runtime.sessionId;
+    final salesMode = runtime.sessionMode;
     if (!session.valid(
       ref.read(photoProvider).requireValue.photos.map((p) => p.captureId),
     )) {
@@ -320,11 +323,39 @@ By clicking "I Agree", I confirm that I am of legal age to provide this consent 
               },
             ),
       );
-      if (!mounted || generation != session.generation || token.isCancelled) {
+      if (!mounted ||
+          generation != session.generation ||
+          token.isCancelled ||
+          runtime.sessionId != salesSessionId) {
         return;
       }
-      if (!result.success) throw StateError(result.error ?? 'Upload failed');
-      _showSoftCopiesSuccessDialog(result.downloadUrl!);
+      final downloadUrl = result.downloadUrl;
+      if (!result.success ||
+          downloadUrl == null ||
+          downloadUrl.trim().isEmpty) {
+        throw StateError(result.error ?? 'Soft copies are not ready');
+      }
+      if (salesSessionId != null && salesMode != null) {
+        try {
+          await ref
+              .read(salesServiceProvider)
+              .recordSuccess(
+                sessionId: salesSessionId,
+                mode: salesMode,
+                quantity: _copies,
+              )
+              .timeout(const Duration(seconds: 1));
+        } catch (_) {
+          // Sales delivery must not prevent the customer from receiving the QR.
+        }
+      }
+      if (!mounted ||
+          generation != session.generation ||
+          token.isCancelled ||
+          runtime.sessionId != salesSessionId) {
+        return;
+      }
+      _showSoftCopiesSuccessDialog(downloadUrl);
     } catch (error) {
       if (mounted && generation == session.generation)
         ScaffoldMessenger.of(context).showSnackBar(

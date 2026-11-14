@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,7 +31,9 @@ import 'package:photocafe_windows/features/photos/domain/data/models/photo_state
 import 'package:photocafe_windows/features/photos/domain/data/providers/photo_notifier.dart';
 import 'package:photocafe_windows/features/print/domain/data/models/printer_state.dart';
 import 'package:photocafe_windows/features/print/domain/data/providers/printer_notifier.dart';
+import 'package:photocafe_windows/features/sales/domain/sales_service.dart';
 import 'package:photocafe_windows/features/settings/domain/data/providers/flipbook_archive_notifier.dart';
+import 'package:photocafe_windows/features/settings/presentation/screens/flipbook_archive_preview_screen.dart';
 import 'package:photocafe_windows/features/start/presentation/screens/start_screen.dart';
 import 'package:photocafe_windows/features/videos/domain/data/models/frame_model.dart';
 import 'package:photocafe_windows/features/videos/domain/data/models/video_state.dart';
@@ -56,11 +60,15 @@ class _Videos extends VideoNotifier {
 
 class _Printer extends PrinterNotifier {
   int _calls = 0;
+  bool _fail = false;
+  Completer<void>? _gate;
   @override
   Future<PrinterState> build() async => const PrinterState(layoutMode: 4);
   @override
   Future<void> printPdfBytesForVideo(Uint8List bytes) async {
     _calls++;
+    if (_fail) throw StateError('Fixture printer failure');
+    if (_gate != null) await _gate!.future;
   }
 }
 
@@ -75,6 +83,9 @@ class _Paths extends PathProviderPlatform {
 // record requested pages; PDF generation/archive and route bytes stay real.
 class _Rasterizer extends PrintingPlatform {
   final List<int> requestedPages = [];
+  @override
+  Future<PrintingInfo> info() async => const PrintingInfo(canRaster: true);
+
   @override
   Stream<PdfRaster> raster(
     Uint8List document,
@@ -97,6 +108,7 @@ void main() {
   late _Rasterizer rasterizer;
   late PrintingPlatform oldPrinting;
   late PathProviderPlatform oldPaths;
+  late SalesService sales;
 
   setUpAll(() async {
     final body = FontLoader('SpaceMono')
@@ -118,6 +130,12 @@ void main() {
     rasterizer = _Rasterizer();
     PrintingPlatform.instance = rasterizer;
     PathProviderPlatform.instance = _Paths(directory.path);
+    sales = SalesService(
+      directory: () async => Directory('${directory.path}/sales'),
+      config: SalesConfig.fromEnvironment({}),
+      automatic: false,
+    );
+    await sales.start();
     final repository = FrameCatalogRepository(
       directory: Directory('${directory.path}/catalog'),
       seed: await bundledFrameCatalog(),
@@ -156,12 +174,14 @@ void main() {
           ),
         ),
         printerProvider.overrideWith(() => printer),
+        salesServiceProvider.overrideWith((ref) => sales),
       ],
     );
     await container.read(frameCatalogProvider.future);
     await container.read(photoProvider.future);
     await container.read(videoProvider.future);
     await container.read(printerProvider.future);
+    container.read(salesServiceProvider);
   });
 
   tearDown(() async {
@@ -386,4 +406,113 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('customer Flipbook submission records one set once per session', (
+    tester,
+  ) async {
+    final runtime = FrameCatalogRuntime.instance;
+    runtime.beginSession(KioskMode.flipbook);
+    final firstId = runtime.sessionId;
+    await open(
+      tester,
+      FlipbookPrintScreen(pdfBytes: Uint8List.fromList([1, 2, 3])),
+      const Size(1280, 800),
+    );
+    await tester.runAsync(() async {
+      await tester.tap(
+        find.descendant(
+          of: find.byType(EventButton),
+          matching: find.text('PRINT FLIPBOOK'),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await drain(tester);
+    expect(find.text('Print Complete!'), findsOneWidget);
+    expect(sales.diagnostics.pendingCount, 1);
+    final text = await tester.runAsync(
+      () => File('${directory.path}/sales/outbox/$firstId.json').readAsString(),
+    );
+    final event = jsonDecode(text!) as Map;
+    expect(event['productCode'], 'flipbook');
+    expect(event['quantity'], 1);
+    Navigator.of(tester.element(find.text('Print Complete!'))).pop();
+    await drain(tester);
+    await tester.runAsync(() async {
+      await tester.tap(
+        find.descendant(
+          of: find.byType(EventButton),
+          matching: find.text('PRINT FLIPBOOK'),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await drain(tester);
+    expect(printer._calls, 2);
+    expect(sales.diagnostics.pendingCount, 1);
+    expect(runtime.sessionId, firstId);
+    runtime.endSession();
+    runtime.beginSession(KioskMode.flipbook);
+    expect(runtime.sessionId, isNot(firstId));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('failed and stale Flipbook submissions create no sale', (
+    tester,
+  ) async {
+    final runtime = FrameCatalogRuntime.instance;
+    runtime.beginSession(KioskMode.flipbook);
+    printer._fail = true;
+    await open(
+      tester,
+      FlipbookPrintScreen(pdfBytes: Uint8List.fromList([1])),
+      const Size(1280, 800),
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(EventButton),
+        matching: find.text('PRINT FLIPBOOK'),
+      ),
+    );
+    await drain(tester);
+    expect(sales.diagnostics.pendingCount, 0);
+    printer._fail = false;
+    printer._gate = Completer<void>();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(EventButton),
+        matching: find.text('PRINT FLIPBOOK'),
+      ),
+    );
+    await tester.pump();
+    final oldId = runtime.sessionId;
+    runtime.endSession();
+    runtime.beginSession(KioskMode.flipbook);
+    expect(runtime.sessionId, isNot(oldId));
+    printer._gate!.complete();
+    await drain(tester);
+    expect(sales.diagnostics.pendingCount, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('staff archive reprint does not create a customer sale', (
+    tester,
+  ) async {
+    FrameCatalogRuntime.instance.beginSession(KioskMode.flipbook);
+    await open(
+      tester,
+      Scaffold(
+        body: FlipbookArchivePreviewScreen(
+          pdfBytes: Uint8List.fromList([1]),
+          frameName: 'Fixture',
+        ),
+      ),
+      const Size(1920, 1080),
+    );
+    await tester.tap(find.text('Reprint Flipbook'));
+    await drain(tester);
+    expect(printer._calls, 1);
+    expect(sales.diagnostics.pendingCount, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
 }
